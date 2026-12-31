@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Speed HUD</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<!-- Opens without browser bars when added to the Home Screen -->
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:#000;overflow:hidden}
+body{color:#fff;font-family:system-ui,-apple-system,Roboto,Helvetica,Arial,sans-serif;touch-action:manipulation;-webkit-user-select:none;user-select:none}
+
+/* Always landscape: when the screen is portrait, turn the whole view 90 degrees */
+#hud{position:fixed;top:0;left:0;width:100vw;height:100vh;height:100dvh;container-type:size}
+@media (orientation:portrait){
+  #hud{width:100vh;width:100dvh;height:100vw;left:100vw;transform-origin:0 0;transform:rotate(90deg)}
+}
+
+#read{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;cursor:pointer}
+#read.mirror{transform:scaleX(-1)}
+/* Mirroring flips sides, so keep MPH on the right of the screen and clear of the full screen button */
+#read.mirror #unit{right:auto;left:max(24px,6cqw)}
+#speed{font-size:min(48cqw,92cqh);line-height:1;font-weight:700;letter-spacing:-.04em;font-variant-numeric:tabular-nums}
+#unit{position:absolute;right:max(24px,6cqw);bottom:max(20px,6cqh);font-size:max(20px,8cqh);font-weight:600}
+#msg{position:absolute;left:0;right:0;top:20px;padding:0 100px;text-align:center;font-size:17px;line-height:1.35;pointer-events:none}
+#full{position:absolute;left:max(20px,6cqw);bottom:20px;width:52px;height:52px;padding:13px;background:none;border:1px solid #666;border-radius:8px;color:#fff;cursor:pointer}
+#full:focus-visible{outline:2px solid #fff;outline-offset:3px}
+#full svg{display:block;width:100%;height:100%}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main id="hud">
+  <div id="read" class="mirror"><span id="speed">--</span><span id="unit">MPH</span></div>
+  <div id="msg" role="status">Waiting for GPS</div>
+  <button id="full" aria-label="Full screen">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M2 8V2h6M16 2h6v6M22 16v6h-6M8 22H2v-6"/></svg>
+  </button>
+</main>
+<script>
+{
+const $ = id => document.getElementById(id);
+const MPS_TO_MPH = 2.236936;
+const STALE_MS = 10000;
+let prev = null, lastFix = 0, msgTimer;
+
+function say(text, ms) {
+  clearTimeout(msgTimer);
+  $('msg').textContent = text;
+  if (ms) msgTimer = setTimeout(() => { $('msg').textContent = ''; }, ms);
+}
+
+function metres(a, b) {
+  const r = Math.PI / 180;
+  const x = (b.longitude - a.longitude) * r * Math.cos((a.latitude + b.latitude) / 2 * r);
+  const y = (b.latitude - a.latitude) * r;
+  return Math.hypot(x, y) * 6371000;
+}
+
+function onFix(pos) {
+  const c = pos.coords;
+  let mps = c.speed;
+  // Some phones report no speed, so work it out from the distance moved
+  if (!Number.isFinite(mps) || mps < 0) {
+    mps = 0;
+    if (prev) {
+      const dist = metres(prev.coords, c), secs = (pos.timestamp - prev.timestamp) / 1000;
+      if (secs > 0 && dist > c.accuracy) mps = dist / secs;
+      if (secs > 0 && (dist > c.accuracy || secs > 5)) prev = pos;
+    } else prev = pos;
+  } else prev = pos;
+  const mph = mps * MPS_TO_MPH;
+  $('speed').textContent = mph < 1 ? 0 : Math.round(mph);
+  if (!lastFix) say('');
+  lastFix = Date.now();
+}
+
+function onError(e) {
+  if (e.code === 1) {
+    $('speed').textContent = '--';
+    lastFix = 0;
+    say('Location is off. Allow it for this site, then reload.');
+  }
+}
+
+if (!window.isSecureContext) say('GPS needs an https:// address.');
+else if (!navigator.geolocation) say('This browser has no GPS access.');
+else navigator.geolocation.watchPosition(onFix, onError, { enableHighAccuracy: true, maximumAge: 0 });
+
+// Never leave an old speed on screen after the signal drops
+setInterval(() => {
+  if (lastFix && Date.now() - lastFix > STALE_MS) {
+    lastFix = 0; prev = null;
+    $('speed').textContent = '--';
+    say('Waiting for GPS');
+  }
+}, 1000);
+
+// Keep the screen on
+async function stayAwake() {
+  try { if (document.visibilityState === 'visible') await navigator.wakeLock.request('screen'); } catch {}
+}
+stayAwake();
+document.addEventListener('visibilitychange', stayAwake);
+
+$('full').addEventListener('click', async () => {
+  stayAwake();
+  const root = document.documentElement;
+  const on = document.fullscreenElement || document.webkitFullscreenElement;
+  try {
+    if (on) { await (document.exitFullscreen || document.webkitExitFullscreen).call(document); return; }
+    await (root.requestFullscreen || root.webkitRequestFullscreen).call(root);
+    try { await screen.orientation.lock('landscape'); } catch {}
+  } catch {
+    say('For full screen: Share, then Add to Home Screen, and open it from there.', 7000);
+  }
+});
+if (navigator.standalone || matchMedia('(display-mode: standalone)').matches) $('full').hidden = true;
+
+// Starts mirrored for a windshield reflection; tap the number to flip it back
+$('read').addEventListener('click', () => $('read').classList.toggle('mirror'));
+}
+</script>
+</body>
+</html>
